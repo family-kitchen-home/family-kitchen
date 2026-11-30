@@ -1,0 +1,260 @@
+
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <link rel="apple-touch-icon" href="./0F5BA3A1-18F8-4CDC-8FC3-5CD3A747AA4E.png">
+<link rel="icon" type="image/png" href="./0F5BA3A1-18F8-4CDC-8FC3-5CD3A747AA4E.png">
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Family Kitchen ❤️</title>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#F6EFE4;color:#59432F;font-family:Georgia,serif}
+main{max-width:600px;margin:auto;padding:20px}
+header{text-align:center;padding:25px 0}
+h1{font-size:36px;margin:0}
+h2{font-size:23px}
+small{color:#8B7050}
+section,article{background:#FFFCF7;border:1px solid #E2D6C5;border-radius:18px;padding:18px;margin-bottom:16px}
+input,select,textarea,button{width:100%;font-size:16px;padding:13px;border-radius:10px;border:1px solid #D8C9B6;margin:7px 0}
+input,select,textarea{background:white;color:#59432F}
+button{background:#8B7050;color:white;border:0;cursor:pointer}
+button.secondary{background:#8A9A75}
+button:disabled{opacity:.5}
+label{display:block;margin-top:12px}
+.hidden{display:none}
+#message{white-space:pre-wrap;color:#9B4938}
+.freezer-row{display:flex;align-items:center;gap:12px;padding:12px 0;border-bottom:1px solid #E2D6C5;margin:0}.freezer-row input{width:22px;height:22px;flex-shrink:0;accent-color:#8A9A75}.freezer-row span{flex:1}
+</style>
+</head>
+<body>
+<main>
+<header>
+<small>НАШ СЕМЕЙНЫЙ РЕСТОРАН</small>
+<h1>Family Kitchen ❤️</h1>
+<p>Приготовлено с любовью</p>
+</header>
+<section id="login">
+<h2>Вход в ресторан</h2>
+<input id="email" type="email" placeholder="Email" autocomplete="username">
+<input id="password" type="password" placeholder="Пароль" autocomplete="current-password">
+<button id="signIn">Войти</button>
+</section>
+<div id="app" class="hidden">
+<section>
+<h2 id="welcome"></h2>
+<button id="logout">Выйти</button>
+</section>
+<div id="chefTools" class="hidden"><section><h2>Генератор меню на 3 дня</h2><p>3 порции супа, 6 порций основного блюда. Без повторов 14 дней.</p><input type="date" id="genDate"><button id="generate">Сгенерировать меню</button><div id="genRows"></div><button id="savePlan">Сохранить в план</button></section><section><h2>План меню</h2><div id="planRows"></div></section><section><h2>История приготовления</h2><div id="historyRows"></div></section><section><h2>Морозилка</h2><p id="freezerCount"></p><button class="secondary" id="refreshFreezer">Обновить запасы</button><div id="freezerRows"></div><p id="freezerMessage" role="status"></p></section></div><section id="menu" class="hidden">
+<h2>Заказ на 3 дня</h2>
+<label>Дата приготовления</label>
+<input type="date" id="date">
+<div id="categories"></div>
+<label>Пожелания к заказу</label>
+<textarea id="notes" placeholder="Особые пожелания"></textarea>
+<button id="send">Отправить заказ ❤️</button>
+</section>
+<section>
+<h2 id="orderTitle">Заказы</h2>
+<button class="secondary" id="refresh">Обновить заказы</button>
+<div id="orders"></div>
+</section>
+</div>
+<p id="message" role="status"></p>
+</main>
+<script>
+const db = supabase.createClient(
+'https://kflcwpiwulovzxjadxvr.supabase.co',
+'sb_publishable_aVWisMK4PVMQON0oGEajow_VGmvR6d7'
+);
+const $ = id => document.getElementById(id);
+let member = null;
+let dishes = [];
+function msg(s){$('message').textContent=s||''}
+function show(id,on){$(id).classList.toggle('hidden',!on)}
+function el(tag,text){
+const e=document.createElement(tag);
+if(text!==undefined)e.textContent=text;
+return e;
+}
+const statuses={
+pending:'Новый заказ',
+accepted:'Принят',
+cooking:'Готовится',
+ready:'Готово',
+completed:'Завершён',
+cancelled:'Отменён'
+};
+async function run(fn){
+try{msg('');await fn()}
+catch(e){msg(e.message||String(e))}
+}
+$('signIn').onclick=()=>run(async()=>{
+const {error}=await db.auth.signInWithPassword({
+email:$('email').value.trim(),
+password:$('password').value
+});
+if(error)throw error;
+$('password').value='';
+await start();
+});
+$('logout').onclick=()=>run(async()=>{
+const {error}=await db.auth.signOut();
+if(error)throw error;
+location.reload();
+});
+async function start(){
+const {data:{user}}=await db.auth.getUser();
+if(!user)return;
+const {data,error}=await db.from('family_members')
+.select('display_name,role')
+.eq('user_id',user.id).single();
+if(error)throw error;
+member=data;
+show('login',false);
+show('app',true);
+$('welcome').textContent=member.display_name+' ❤️';
+$('orderTitle').textContent=member.role==='chef'?'Входящие заказы':'Мои заказы';
+show('menu',member.role==='guest');
+if(member.role==='guest'){
+const result=await db.from('dishes')
+.select('id,name,category')
+.eq('available',true).order('name');
+if(result.error)throw result.error;
+dishes=result.data;
+renderMenu();
+}
+await loadOrders();
+if(member.role==='chef')await initChef(user);
+}
+function renderMenu(){
+const root=$('categories');
+root.replaceChildren();
+const groups=[...new Set(dishes.map(d=>d.category))];
+for(const category of groups){
+root.append(el('label',category));
+const select=el('select');
+select.dataset.category=category;
+select.append(new Option('Пропустить',''));
+for(const d of dishes.filter(x=>x.category===category)){
+select.append(new Option(d.name,String(d.id)));
+}
+select.onchange=()=>{
+const standalone=[...root.querySelectorAll('select')]
+.find(s=>/самостоят/i.test(s.dataset.category));
+if(standalone){
+for(const s of root.querySelectorAll('select')){
+if(/гарнир|втор/i.test(s.dataset.category)){
+s.disabled=!!standalone.value;
+if(s.disabled)s.value='';
+}
+}
+}
+};
+root.append(select);
+}
+}
+$('send').onclick=()=>run(async()=>{
+const items=[...$('categories').querySelectorAll('select')]
+.filter(s=>s.value&&!s.disabled)
+.map(s=>{
+const d=dishes.find(x=>String(x.id)===s.value);
+return {id:d.id,name:d.name,category:d.category};
+});
+if(!items.length)throw Error('Выбери хотя бы одно блюдо');
+if(!$('date').value)throw Error('Выбери дату приготовления');
+$('send').disabled=true;
+try{
+const {error}=await db.from('orders').insert({
+cooking_date:$('date').value,
+items:items,
+notes:$('notes').value,
+status:'pending'
+});
+if(error)throw error;
+renderMenu();
+$('notes').value='';
+await loadOrders();
+msg('Заказ отправлен ❤️');
+}finally{$('send').disabled=false}
+});
+async function loadOrders(){
+const {data,error}=await db.from('orders')
+.select('*').order('created_at',{ascending:false});
+if(error)throw error;
+const root=$('orders');
+root.replaceChildren();
+if(!data.length)root.append(el('p','Пока заказов нет'));
+for(const o of data){
+const card=el('article');
+card.append(el('h3',o.cooking_date||'Без даты'));
+card.append(el('p',statuses[o.status]||o.status));
+for(const item of Array.isArray(o.items)?o.items:[]){
+card.append(el('p',item.name||String(item)));
+}
+if(o.notes)card.append(el('p','Пожелания: '+o.notes));
+if(member.role==='chef'){
+const select=el('select');
+for(const [value,label] of Object.entries(statuses)){
+select.append(new Option(label,value));
+}
+select.value=o.status;
+const b=el('button','Сохранить статус');
+b.onclick=()=>run(async()=>{
+const {error}=await db.from('orders')
+.update({status:select.value}).eq('id',o.id);
+if(error)throw error;
+await loadOrders();
+msg('Статус обновлён');
+});
+card.append(select,b);
+}
+root.append(card);
+}
+}
+$('refresh').onclick=()=>run(loadOrders);
+let chefUser, catalog=[], history=[], plans=[], chosen={}, locked={}, busy=false;
+const cats=['Первые блюда','Вторые блюда','Гарниры','Самостоятельные блюда','Салаты и закуски'];
+const today=()=>{const d=new Date();return new Date(d.getTime()-d.getTimezoneOffset()*60000).toISOString().slice(0,10)};
+function shift(s,n){const d=new Date(s+'T12:00:00Z');d.setUTCDate(d.getUTCDate()+n);return d.toISOString().slice(0,10)}
+async function query(q){const r=await q;if(r.error)throw r.error;return r.data}
+async function refreshChef(){catalog=await query(db.from('dishes').select('id,name,category,available').order('name'));history=await query(db.from('cooking_history').select('dish_id,cooked_date').eq('user_id',chefUser).order('cooked_date',{ascending:false}));plans=await query(db.from('meal_plans').select('*').eq('user_id',chefUser).order('plan_date'));renderPlans();renderGen()}
+function eligible(c){const date=$('genDate').value||today();return catalog.filter(d=>d.available&&d.category===c&&!history.some(h=>String(h.dish_id)===String(d.id)&&h.cooked_date>=shift(date,-14)&&h.cooked_date<=date)&&!plans.some(p=>p.plan_date!==date&&Math.abs((Date.parse(p.plan_date)-Date.parse(date))/86400000)<=14&&Array.isArray(p.menu)&&p.menu.some(i=>String(i.id)===String(d.id))))}
+function pick(c,exclude){const a=eligible(c).filter(d=>String(d.id)!==String(exclude));if(!a.length)throw Error('Нет подходящих альтернатив: '+c+'. Можно изменить дату или пропустить категорию. Ограничение 14 дней не снято.');return a[Math.floor(Math.random()*a.length)].id}
+function conflict(c){return c===cats[3]?[cats[1],cats[2]]:c===cats[1]||c===cats[2]?[cats[3]]:[]}
+function assign(c,v){if(v){for(const k of conflict(c)){if(chosen[k]&&locked[k])throw Error('Сначала сними фиксацию: '+k)}for(const k of conflict(c))chosen[k]=''}chosen[c]=v}
+function renderGen(){const root=$('genRows');root.replaceChildren();for(const c of cats){const card=el('article');card.append(el('label',c));const s=el('select');s.append(new Option('Пропустить',''));const a=eligible(c);for(const d of a)s.append(new Option(d.name,String(d.id)));if(chosen[c]&&!a.some(d=>String(d.id)===String(chosen[c]))) {const d=catalog.find(d=>String(d.id)===String(chosen[c]));s.append(new Option((d?.name||chosen[c])+' — вне ограничений',String(chosen[c])))}s.value=chosen[c]||'';s.disabled=!!locked[c];s.onchange=()=>run(async()=>{try{assign(c,s.value)}finally{renderGen()}});const b=el('button','Заменить');b.disabled=!!locked[c];b.onclick=()=>run(async()=>{assign(c,pick(c,chosen[c]));renderGen()});const l=el('button',locked[c]?'🔒 Зафиксировано':'🔓 Зафиксировать');l.className='secondary';l.onclick=()=>{locked[c]=!locked[c];renderGen()};card.append(s,b,l);root.append(card)}}
+function menuItems(){return cats.filter(c=>chosen[c]).map(c=>{const d=eligible(c).find(d=>String(d.id)===String(chosen[c]));if(!d)throw Error('Блюдо не соответствует ограничению: '+c);return {id:d.id,name:d.name,category:c,portions:c===cats[0]?3:c===cats[4]?null:6}})}
+function renderPlans(){const root=$('planRows');root.replaceChildren();for(const p of plans){const card=el('article');card.append(el('h3',p.plan_date));const items=Array.isArray(p.menu)?p.menu:[];for(const i of items)card.append(el('p',i.name+(i.portions?' · '+i.portions+' порц.':'')));const b=el('button','Приготовлено');const done=items.length&&items.every(i=>history.some(h=>String(h.dish_id)===String(i.id)&&h.cooked_date===p.plan_date));b.disabled=!!done||!items.length;b.textContent=done?'✓ Приготовлено':'Приготовлено';b.onclick=()=>run(async()=>{if(busy)return;busy=true;b.disabled=true;try{const date=today();if(date!==p.plan_date)throw Error('Отметка доступна в дату плана. Для другой даты пока требуется изменение плана.');const rows=items.filter(i=>!history.some(h=>String(h.dish_id)===String(i.id)&&h.cooked_date===date)).map(i=>({user_id:chefUser,dish_id:i.id,cooked_date:date}));if(rows.length)await query(db.from('cooking_history').insert(rows));await refreshChef();msg('Записано в историю')}finally{busy=false;b.disabled=false}});card.append(b);root.append(card)}const h=$('historyRows');h.replaceChildren();for(const r of history){const d=catalog.find(d=>String(d.id)===String(r.dish_id));h.append(el('p',r.cooked_date+' · '+(d?.name||r.dish_id)))}}
+async function initChef(user){chefUser=user.id;show('chefTools',true);$('genDate').value=today();await refreshChef();await loadFreezer()}
+$('genDate').onchange=()=>renderGen();
+$('generate').onclick=()=>run(async()=>{await refreshChef();const old={...chosen};try{if(!locked[cats[0]])assign(cats[0],pick(cats[0]));const standalone=locked[cats[3]]?!!chosen[cats[3]]:!locked[cats[1]]&&!locked[cats[2]]&&Math.random()<.2;if(standalone){if(!locked[cats[3]])assign(cats[3],pick(cats[3]))}else{if(!locked[cats[3]])chosen[cats[3]]='';for(const c of [cats[1],cats[2]])if(!locked[c])assign(c,pick(c))}renderGen()}catch(e){chosen=old;renderGen();throw e}});
+$('savePlan').onclick=()=>run(async()=>{if(busy)return;busy=true;try{const date=$('genDate').value;if(!date)throw Error('Выбери дату');await refreshChef();const items=menuItems();if(!items.length)throw Error('Выбери блюда');if(plans.some(p=>p.plan_date===date))throw Error('На эту дату уже есть план');await query(db.from('meal_plans').insert({user_id:chefUser,plan_date:date,menu:items}));await refreshChef();msg('Меню сохранено')}finally{busy=false}});
+
+
+async function loadFreezer(){
+ const root=$('freezerRows'), status=$('freezerMessage');
+ try{
+ const items=await query(db.from('freezer_items').select('id,name,in_stock').order('name'));
+ root.replaceChildren(); status.textContent='';
+ const count=()=>{$('freezerCount').textContent='В наличии: '+items.filter(i=>i.in_stock).length+' из '+items.length};count();
+ for(const item of items){
+ const row=el('label');row.className='freezer-row';const check=el('input');check.type='checkbox';check.checked=!!item.in_stock;
+ const name=el('span',item.name);row.append(check,name);root.append(row);
+ check.onchange=async()=>{const next=check.checked;check.disabled=true;try{
+ const saved=await query(db.from('freezer_items').update({in_stock:next}).eq('id',item.id).select('id,in_stock').single());
+ item.in_stock=saved.in_stock;check.checked=!!item.in_stock;count();status.textContent='Сохранено: '+item.name;
+ }catch(e){check.checked=!!item.in_stock;status.textContent=e.message||String(e)}finally{check.disabled=false}};
+ }
+ if(!items.length)root.append(el('p','Заготовки не найдены.'));
+ }catch(e){status.textContent=e.message||String(e)}
+}
+$('refreshFreezer').onclick=loadFreezer;
+
+run(start);
+</script>
+</body>
+</html>
+
