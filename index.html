@@ -46,7 +46,7 @@ label{display:block;margin-top:12px}
 <h2 id="welcome"></h2>
 <button id="logout">Выйти</button>
 </section>
-<section id="menu" class="hidden">
+<div id="chefTools" class="hidden"><section><h2>Генератор меню на 3 дня</h2><p>3 порции супа, 6 порций основного блюда. Без повторов 14 дней.</p><input type="date" id="genDate"><button id="generate">Сгенерировать меню</button><div id="genRows"></div><button id="savePlan">Сохранить в план</button></section><section><h2>План меню</h2><div id="planRows"></div></section><section><h2>История приготовления</h2><div id="historyRows"></div></section></div><section id="menu" class="hidden">
 <h2>Заказ на 3 дня</h2>
 <label>Дата приготовления</label>
 <input type="date" id="date">
@@ -126,6 +126,7 @@ dishes=result.data;
 renderMenu();
 }
 await loadOrders();
+if(member.role==='chef')await initChef(user);
 }
 function renderMenu(){
 const root=$('categories');
@@ -213,6 +214,24 @@ root.append(card);
 }
 }
 $('refresh').onclick=()=>run(loadOrders);
+let chefUser, catalog=[], history=[], plans=[], chosen={}, locked={}, busy=false;
+const cats=['Первые блюда','Вторые блюда','Гарниры','Самостоятельные блюда','Салаты и закуски'];
+const today=()=>{const d=new Date();return new Date(d.getTime()-d.getTimezoneOffset()*60000).toISOString().slice(0,10)};
+function shift(s,n){const d=new Date(s+'T12:00:00Z');d.setUTCDate(d.getUTCDate()+n);return d.toISOString().slice(0,10)}
+async function query(q){const r=await q;if(r.error)throw r.error;return r.data}
+async function refreshChef(){catalog=await query(db.from('dishes').select('id,name,category,available').order('name'));history=await query(db.from('cooking_history').select('dish_id,cooked_date').eq('user_id',chefUser).order('cooked_date',{ascending:false}));plans=await query(db.from('meal_plans').select('*').eq('user_id',chefUser).order('plan_date'));renderPlans();renderGen()}
+function eligible(c){const date=$('genDate').value||today();return catalog.filter(d=>d.available&&d.category===c&&!history.some(h=>String(h.dish_id)===String(d.id)&&h.cooked_date>=shift(date,-14)&&h.cooked_date<=date)&&!plans.some(p=>p.plan_date!==date&&Math.abs((Date.parse(p.plan_date)-Date.parse(date))/86400000)<=14&&Array.isArray(p.menu)&&p.menu.some(i=>String(i.id)===String(d.id))))}
+function pick(c,exclude){const a=eligible(c).filter(d=>String(d.id)!==String(exclude));if(!a.length)throw Error('Нет подходящих альтернатив: '+c+'. Можно изменить дату или пропустить категорию. Ограничение 14 дней не снято.');return a[Math.floor(Math.random()*a.length)].id}
+function conflict(c){return c===cats[3]?[cats[1],cats[2]]:c===cats[1]||c===cats[2]?[cats[3]]:[]}
+function assign(c,v){if(v){for(const k of conflict(c)){if(chosen[k]&&locked[k])throw Error('Сначала сними фиксацию: '+k)}for(const k of conflict(c))chosen[k]=''}chosen[c]=v}
+function renderGen(){const root=$('genRows');root.replaceChildren();for(const c of cats){const card=el('article');card.append(el('label',c));const s=el('select');s.append(new Option('Пропустить',''));const a=eligible(c);for(const d of a)s.append(new Option(d.name,String(d.id)));if(chosen[c]&&!a.some(d=>String(d.id)===String(chosen[c]))) {const d=catalog.find(d=>String(d.id)===String(chosen[c]));s.append(new Option((d?.name||chosen[c])+' — вне ограничений',String(chosen[c])))}s.value=chosen[c]||'';s.disabled=!!locked[c];s.onchange=()=>run(async()=>{try{assign(c,s.value)}finally{renderGen()}});const b=el('button','Заменить');b.disabled=!!locked[c];b.onclick=()=>run(async()=>{assign(c,pick(c,chosen[c]));renderGen()});const l=el('button',locked[c]?'🔒 Зафиксировано':'🔓 Зафиксировать');l.className='secondary';l.onclick=()=>{locked[c]=!locked[c];renderGen()};card.append(s,b,l);root.append(card)}}
+function menuItems(){return cats.filter(c=>chosen[c]).map(c=>{const d=eligible(c).find(d=>String(d.id)===String(chosen[c]));if(!d)throw Error('Блюдо не соответствует ограничению: '+c);return {id:d.id,name:d.name,category:c,portions:c===cats[0]?3:c===cats[4]?null:6}})}
+function renderPlans(){const root=$('planRows');root.replaceChildren();for(const p of plans){const card=el('article');card.append(el('h3',p.plan_date));const items=Array.isArray(p.menu)?p.menu:[];for(const i of items)card.append(el('p',i.name+(i.portions?' · '+i.portions+' порц.':'')));const b=el('button','Приготовлено');const done=items.length&&items.every(i=>history.some(h=>String(h.dish_id)===String(i.id)&&h.cooked_date===p.plan_date));b.disabled=!!done||!items.length;b.textContent=done?'✓ Приготовлено':'Приготовлено';b.onclick=()=>run(async()=>{if(busy)return;busy=true;b.disabled=true;try{const date=today();if(date!==p.plan_date)throw Error('Отметка доступна в дату плана. Для другой даты пока требуется изменение плана.');const rows=items.filter(i=>!history.some(h=>String(h.dish_id)===String(i.id)&&h.cooked_date===date)).map(i=>({user_id:chefUser,dish_id:i.id,cooked_date:date}));if(rows.length)await query(db.from('cooking_history').insert(rows));await refreshChef();msg('Записано в историю')}finally{busy=false;b.disabled=false}});card.append(b);root.append(card)}const h=$('historyRows');h.replaceChildren();for(const r of history){const d=catalog.find(d=>String(d.id)===String(r.dish_id));h.append(el('p',r.cooked_date+' · '+(d?.name||r.dish_id)))}}
+async function initChef(user){chefUser=user.id;show('chefTools',true);$('genDate').value=today();await refreshChef()}
+$('genDate').onchange=()=>renderGen();
+$('generate').onclick=()=>run(async()=>{await refreshChef();const old={...chosen};try{if(!locked[cats[0]])assign(cats[0],pick(cats[0]));const standalone=locked[cats[3]]?!!chosen[cats[3]]:!locked[cats[1]]&&!locked[cats[2]]&&Math.random()<.2;if(standalone){if(!locked[cats[3]])assign(cats[3],pick(cats[3]))}else{if(!locked[cats[3]])chosen[cats[3]]='';for(const c of [cats[1],cats[2]])if(!locked[c])assign(c,pick(c))}renderGen()}catch(e){chosen=old;renderGen();throw e}});
+$('savePlan').onclick=()=>run(async()=>{if(busy)return;busy=true;try{const date=$('genDate').value;if(!date)throw Error('Выбери дату');await refreshChef();const items=menuItems();if(!items.length)throw Error('Выбери блюда');if(plans.some(p=>p.plan_date===date))throw Error('На эту дату уже есть план');await query(db.from('meal_plans').insert({user_id:chefUser,plan_date:date,menu:items}));await refreshChef();msg('Меню сохранено')}finally{busy=false}});
+
 run(start);
 </script>
 </body>
